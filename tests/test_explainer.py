@@ -255,3 +255,64 @@ def test_cli_reads_stdin(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(EXAMPLE.read_text()))
     assert cli.main([]) == 1
     assert "aws_s3_bucket.legacy_exports" in capsys.readouterr().out
+
+
+# --- GitHub pull request comment -------------------------------------------
+
+from terraform_plan_explainer import github  # noqa: E402
+
+
+class FakeApi:
+    def __init__(self, existing=()):
+        self.existing = list(existing)
+        self.calls = []
+
+    def __call__(self, method, url, token, payload):
+        self.calls.append((method, url, payload))
+        assert token == "tok"
+        return self.existing if method == "GET" else {}
+
+
+def test_comment_created_when_none_exists():
+    api = FakeApi()
+    assert github.upsert_comment("hello\n", "o/r", 7, "tok", request=api) == "created"
+    method, url, payload = api.calls[-1]
+    assert (method, url) == ("POST", "https://api.github.com/repos/o/r/issues/7/comments")
+    assert payload["body"].startswith(github.MARKER) and "hello" in payload["body"]
+
+
+def test_comment_updated_when_marker_found():
+    api = FakeApi([{"id": 1, "body": "other"}, {"id": 42, "body": github.MARKER + "\nold"}])
+    assert github.upsert_comment("new", "o/r", 7, "tok", api_url="https://ghe.example/api/v3/", request=api) == "updated"
+    method, url, payload = api.calls[-1]
+    assert (method, url) == ("PATCH", "https://ghe.example/api/v3/repos/o/r/issues/comments/42")
+    assert "new" in payload["body"]
+
+
+def test_long_body_truncated():
+    body = github.build_body("line\n" * 30000)
+    assert len(body) < 65536 and "truncated" in body
+
+
+def test_pr_number_from_event(tmp_path):
+    f = tmp_path / "e.json"
+    f.write_text(json.dumps({"pull_request": {"number": 12}}))
+    assert github.pr_number_from_event(str(f)) == 12
+    assert github.pr_number_from_event(str(tmp_path / "missing")) is None
+
+
+def test_cli_github_comment(monkeypatch, tmp_path, capsys):
+    event = tmp_path / "e.json"
+    event.write_text(json.dumps({"number": 3}))
+    for k, v in {"GITHUB_TOKEN": "tok", "GITHUB_REPOSITORY": "o/r", "GITHUB_EVENT_PATH": str(event)}.items():
+        monkeypatch.setenv(k, v)
+    seen = []
+    monkeypatch.setattr(cli, "upsert_comment", lambda md, repo, pr, tok, api: seen.append((md, repo, pr)) or "created")
+    assert cli.main([str(EXAMPLE), "--github-comment", "--fail-on", "never"]) == 0
+    assert seen[0][1:] == ("o/r", 3) and "Terraform plan summary" in seen[0][0]
+
+
+def test_cli_github_comment_missing_env(monkeypatch, capsys):
+    for k in ("GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_EVENT_PATH"):
+        monkeypatch.delenv(k, raising=False)
+    assert cli.main([str(EXAMPLE), "--github-comment"]) == 2

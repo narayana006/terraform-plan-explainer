@@ -2,7 +2,7 @@
 
 Turn a Terraform plan into a plain-English summary that puts destructive and high-risk changes at the top, before you apply.
 
-**Status:** working first version (0.1.0). The command-line tool reads plan JSON, groups changes, flags data-loss, IAM and network exposure risks, and sets an exit code you can gate on. The GitHub Action that posts the summary on pull requests is not built yet.
+**Status:** working first version (0.1.0). The command-line tool reads plan JSON, groups changes, flags data-loss, IAM and network exposure risks, and sets an exit code you can gate on. It can also post the summary as an updatable pull request comment, either from the command line or through the bundled GitHub Action.
 
 ## Why
 
@@ -84,7 +84,7 @@ terraform show -json plan.out | terraform-plan-explainer
 ## Usage
 
 ```text
-terraform-plan-explainer [plan] [-f text|markdown|json] [--fail-on high|medium|low|never]
+terraform-plan-explainer [plan] [-f text|markdown|json] [--fail-on high|medium|low|never] [--github-comment]
 ```
 
 | Option | Meaning |
@@ -92,6 +92,7 @@ terraform-plan-explainer [plan] [-f text|markdown|json] [--fail-on high|medium|l
 | `plan` | Path to the plan JSON. Omit it, or pass `-`, to read from stdin. |
 | `-f`, `--format` | `text` (default), `markdown` (a table you can paste into a pull request) or `json`. |
 | `--fail-on` | Lowest severity that makes the command exit 1. Default `high`. Use `never` to always exit 0 on a readable plan. |
+| `--github-comment` | Also post the Markdown summary as a pull request comment. Re-runs update the same comment instead of adding new ones. Reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_EVENT_PATH`, so it only works inside a `pull_request` workflow. |
 
 Exit codes: `0` nothing at or above the `--fail-on` level, `1` risky findings, `2` unreadable or invalid input.
 
@@ -100,6 +101,25 @@ To block a pipeline on anything medium or worse:
 ```bash
 terraform show -json plan.out | terraform-plan-explainer --fail-on medium
 ```
+
+## GitHub Action
+
+Add a step after `terraform show -json`. The job needs permission to write pull request comments:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+steps:
+  - uses: actions/checkout@v4
+  # ... terraform init / plan / show -json plan.out > plan.json ...
+  - uses: narayana006/terraform-plan-explainer@main
+    with:
+      plan: plan.json
+      fail-on: high   # optional; high, medium, low or never
+```
+
+Inputs: `plan` (required), `fail-on` (default `high`), `github-token` (default `github.token`). On pull requests the summary is posted as one comment that later runs update; on other events it is only written to the job summary. The step fails when findings reach `fail-on`, after the comment is posted. Pull requests from forks get a read-only token, so the comment cannot be posted there. The action itself has been exercised only through unit tests with a faked GitHub API, not in a live workflow.
 
 ## What gets flagged
 
@@ -127,7 +147,7 @@ For in-place updates, IAM and network findings are reported only when the change
 - [x] Groups changes by create, update, replace and destroy
 - [x] Flags destructive changes, data-loss risks and IAM or network exposure
 - [x] Plain-English summary for reviewers (text, Markdown or JSON) with an exit code
-- [ ] GitHub Action that posts the summary on pull requests
+- [x] GitHub Action that posts the summary on pull requests
 
 ## Limitations
 
